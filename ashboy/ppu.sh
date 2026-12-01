@@ -24,6 +24,10 @@ declare -gi GB_SEG_CACHE=${GB_SEG_CACHE:-1}
 # (any other value, or unset) uses the hardware rule: smaller X on top, and on
 # equal X the earlier OAM entry on top.
 declare -gi GB_SPRITE_HW=1
+declare -gi GB_SPRITE_SCAN_CACHE=${GB_SPRITE_SCAN_CACHE:-1}
+declare -gi PPU_OAM_GEN=${PPU_OAM_GEN:-0}
+declare -gi _PPU_SCAN_GEN=-1 _PPU_SCAN_H=0
+declare -ga _PPU_SCAN_N=() _PPU_SCAN_OAM=() _PPU_SEL=()
 if [[ ${GB_SPRITE_ORDER:-hw} == oam ]]; then
     GB_SPRITE_HW=0
 fi
@@ -89,6 +93,7 @@ ppu_init() {
     for (( i = 0; i < 8192; i++ )); do PPU_VRAM[i]=0; done
     (( PPU_VRAM_GEN++ ))
     for (( i = 0; i < 160; i++ )); do PPU_OAM[i]=0; done
+    PPU_OAM_GEN=$(( PPU_OAM_GEN + 1 ))  
     printf -v PPU_ZERO_ROW '%160s' ''
     PPU_ZERO_ROW=${PPU_ZERO_ROW// /0}
     for (( i = 0; i < 144; i++ )); do PPU_FRAMEBUFFER[i]=$PPU_ZERO_ROW; done
@@ -195,6 +200,32 @@ ppu_fetch_segment() {
     fi
 }
 
+# Sprite selection cache. For every line 0-143, records the first 10 OAM
+# entries (in OAM order) whose Y range covers that line. Off-screen X still
+# counts toward the 10, as in the per-line scan. The result depends only on
+# the OAM Y bytes and the sprite height, so it is rebuilt only when
+# PPU_OAM_GEN or the height changes.
+ppu_build_sprite_scan() {
+    local h=$1 i sy first last ln n
+    _PPU_SCAN_N=()
+    _PPU_SCAN_OAM=()
+    for (( i = 0; i < 160; i += 4 )); do
+        sy=$(( ${PPU_OAM[i]:-0} - 16 ))
+        first=$(( sy < 0 ? 0 : sy ))
+        last=$(( sy + h - 1 > 143 ? 143 : sy + h - 1 ))
+        for (( ln = first; ln <= last; ln++ )); do
+            n=${_PPU_SCAN_N[ln]:-0}
+            if (( n < 10 )); then
+                _PPU_SCAN_OAM[ln * 10 + n]=$i
+                _PPU_SCAN_N[ln]=$(( n + 1 ))
+            fi
+        done
+    done
+    _PPU_SCAN_GEN=$PPU_OAM_GEN
+    _PPU_SCAN_H=$h
+}
+
+
 # Render scanline PPU_LY into PPU_FRAMEBUFFER[PPU_LY].
 ppu_render_scanline() {
     local ly=$PPU_LY lcdc=$PPU_LCDC
@@ -202,7 +233,7 @@ ppu_render_scanline() {
     local y_bg tile_row_bg fine_y_bg fx tcol0 start wx0
     local bg_shade bg_col line idx row s0
     local sprite_height sprites_on_line i sy sx tile attr line_no t_addr lo hi
-    local sort_key v j n_ord q step
+    local sort_key v j n_ord q step n_sel s
     local pal bg_prio px out_x bit c_idx
     local x0 x1 k old seg
 
@@ -270,16 +301,34 @@ ppu_render_scanline() {
     # X the earlier OAM entry is on top. GB_SPRITE_ORDER=oam draws in OAM order.
     if (( lcdc & 0x02 )); then
         sprite_height=$(( (lcdc & 0x04) ? 16 : 8 ))
-        sprites_on_line=0
         _PPU_SPR_ORD=()
-        for (( i = 0; i < 160; i += 4 )); do
-            sy=$(( ${PPU_OAM[i]:-0} - 16 ))
-            if (( ly < sy || ly >= sy + sprite_height )); then
-                continue
+        # Selection: the first 10 sprites in OAM order whose Y range covers
+        # this line. Off-screen X still counts toward the 10.
+        if (( GB_SPRITE_SCAN_CACHE )); then
+            if (( _PPU_SCAN_GEN != PPU_OAM_GEN || _PPU_SCAN_H != sprite_height )); then
+                ppu_build_sprite_scan "$sprite_height"
             fi
-            (( ++sprites_on_line > 10 )) && break
-            # Sort key: X then OAM entry (hardware), or OAM entry only (oam).
-            # The low 8 bits of v hold the OAM byte offset i.
+            n_sel=${_PPU_SCAN_N[ly]:-0}
+            for (( s = 0; s < n_sel; s++ )); do
+                _PPU_SEL[s]=${_PPU_SCAN_OAM[ly * 10 + s]}
+            done
+        else
+            n_sel=0
+            for (( i = 0; i < 160; i += 4 )); do
+                sy=$(( ${PPU_OAM[i]:-0} - 16 ))
+                if (( ly < sy || ly >= sy + sprite_height )); then
+                    continue
+                fi
+                if (( n_sel == 10 )); then
+                    break
+                fi
+                _PPU_SEL[n_sel]=$i
+                n_sel=$(( n_sel + 1 ))
+            done
+        fi
+        # Sort the selected sprites. Hardware: X then OAM entry. oam: entry only.
+        for (( s = 0; s < n_sel; s++ )); do
+            i=${_PPU_SEL[s]}
             if (( GB_SPRITE_HW )); then
                 sort_key=$(( ${PPU_OAM[i + 1]:-0} * 64 + i / 4 ))
             else

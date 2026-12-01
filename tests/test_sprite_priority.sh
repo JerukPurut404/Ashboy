@@ -42,6 +42,7 @@ PPU_LCDC=$(( 0x82 ))    # LCD on, sprites on, 8x8 sprites, background and window
 clear_oam() {
     local i
     for (( i = 0; i < 160; i++ )); do PPU_OAM[i]=0; done
+    PPU_OAM_GEN=$(( PPU_OAM_GEN + 1 ))
 }
 # put_sprite ENTRY SCREEN_X TILE  (top row of the sprite on line T_LY)
 put_sprite() {

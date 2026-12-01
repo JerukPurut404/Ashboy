@@ -170,7 +170,11 @@ mmu_write8() {
     fi
 
     if (( $1 < 65184 )); then
-        (( PPU_OAM[$1 - 65024] = $2 & 0xFF ))
+        _MMU_OAM_NEW=$(( $2 & 0xFF ))
+        if (( ${PPU_OAM[$1 - 65024]:-0} != _MMU_OAM_NEW )); then
+            PPU_OAM_GEN=$(( PPU_OAM_GEN + 1 ))
+        fi
+        (( PPU_OAM[$1 - 65024] = _MMU_OAM_NEW ))
         return
     fi
 
@@ -215,6 +219,9 @@ mmu_write8() {
                 local src_base=$(( ($2 & 0xFF) << 8 )) i
                 for (( i = 0; i < 160; i++ )); do
                     mmu_read8 $(( src_base + i ))
+                    if (( ${PPU_OAM[i]:-0} != REPLY )); then
+                        PPU_OAM_GEN=$(( PPU_OAM_GEN + 1 ))
+                    fi
                     (( PPU_OAM[i] = REPLY ))
                 done
                 ;;
