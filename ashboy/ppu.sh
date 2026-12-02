@@ -408,7 +408,24 @@ ppu_fb_flat() {
 
 
 # Build the whole frame in one string and write it with one printf.
-ppu_present_ansi() {
+# ANSI output. Both forms paint the same picture on a terminal:
+#   GB_ANSI_RLE=0  plain: a colour escape before every cell (original)
+#   GB_ANSI_RLE=1  run-length: an escape only where the colour pair changes
+#                  within a line. Every escape sets foreground and background,
+#                  so the picture is identical. The line end still resets colours.
+declare -gi GB_ANSI_RLE=${GB_ANSI_RLE:-1}
+declare -ga DMG_ESC=()
+
+# Escape-only form of each colour pair: the LUT entry without its glyph.
+_ppu_build_esc() {
+    local i
+    for (( i = 0; i < 16; i++ )); do
+        DMG_ESC[i]=${DMG_LUT[i]%▀}
+    done
+}
+
+# Plain form (original code, unchanged).
+_ppu_ansi_plain() {
     local scale=${1:-1}
     local step_x=$(( scale <= 1 ? 2 : 1 ))
     local step_y=$(( scale <= 1 ? 4 : 2 ))
@@ -427,4 +444,42 @@ ppu_present_ansi() {
     done
     out+=" [AshBoy] ${CART_TITLE:-ROM} | ${HUD_TEXT:-}"$'\e[K'
     printf '%s' "$out"
+}
+
+# Run-length form. prev = colour index of the last escape written on this line.
+_ppu_ansi_rle() {
+    local scale=${1:-1}
+    local step_x=$(( scale <= 1 ? 2 : 1 ))
+    local step_y=$(( scale <= 1 ? 4 : 2 ))
+    local half_y=$(( step_y / 2 ))
+    local out=$'\e[H'
+    local y x top bot idx prev
+    for (( y = 0; y < 144; y += step_y )); do
+        top=${PPU_FRAMEBUFFER[y]}
+        bot=${PPU_FRAMEBUFFER[y + half_y]}
+        prev=-1
+        for (( x = 0; x < 160; x += step_x )); do
+            idx=$(( ${top:x:1} * 4 + ${bot:x:1} ))
+            if (( idx != prev )); then
+                out+=${DMG_ESC[idx]}
+                prev=$idx
+            fi
+            out+='▀'
+        done
+        out+=$'\e[0m\n'
+    done
+    out+=" [AshBoy] ${CART_TITLE:-ROM} | ${HUD_TEXT:-}"$'\e[K'
+    printf '%s' "$out"
+}
+
+# Entry point used by main.sh. Chooses the form from GB_ANSI_RLE.
+ppu_present_ansi() {
+    if (( ${#DMG_ESC[@]} == 0 )); then
+        _ppu_build_esc
+    fi
+    if (( GB_ANSI_RLE )); then
+        _ppu_ansi_rle "$1"
+    else
+        _ppu_ansi_plain "$1"
+    fi
 }
