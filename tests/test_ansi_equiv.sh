@@ -19,6 +19,7 @@ A38=$'\e[38;2;'
 A48=$'\e[48;2;'
 A0=$'\e[0m'
 GLYPH='▀'
+DEC_ERR=""
 
 # Decode one terminal line into "fg|bg;" tokens, one per glyph. Result: DEC_OUT.
 decode_line() {
